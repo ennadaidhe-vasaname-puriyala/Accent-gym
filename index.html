@@ -95,8 +95,13 @@ textarea{min-height:80px;resize:vertical}
 <input id="m" autocapitalize="off" spellcheck="false" placeholder="gemini-3.8-flash">
 <label for="l1">Your native language</label>
 <input id="l1" placeholder="Tamil">
-<label for="v">American voice</label>
-<select id="v"></select>
+<label for="vm">Voice</label>
+<select id="vm"><option value="natural">Natural voice (Gemini, sounds human)</option><option value="device">Phone voice (works offline, robotic)</option></select>
+<div id="gvbox"><label for="gv">Natural voice</label>
+<select id="gv"></select>
+<div class="row" style="margin-top:8px"><button class="btn" id="gvtest">▶ Preview voice</button></div></div>
+<div id="dvbox"><label for="v">Phone voice</label>
+<select id="v"></select></div>
 <label for="r">Voice speed: <span id="rv"></span></label>
 <input id="r" type="range" min="0.6" max="1.2" step="0.05">
 <div class="row" style="margin-top:18px"><button class="btn primary" id="save">Save</button><button class="btn" id="close">Close</button></div>
@@ -108,7 +113,7 @@ textarea{min-height:80px;resize:vertical}
 'use strict';
 (function(){
 const SOUNDS=[
-{id:'th1',name:'TH /θ/',ex:'think',tip:'Put the tip of your tongue lightly between your teeth and blow air out. Don\'t stop the air. It is NOT a "t".',pairs:[['tin','thin'],['tank','thank'],['tree','three'],['boat','both']],words:['think','three','birthday','math','healthy','month'],sent:'I think three thousand is enough for the month.'},
+{id:'th1',name:'TH /θ/',ex:'think',tip:'Put the tip of your tongue lightly between your teeth and blow a steady, soft hiss: "thhhh-in". That hiss is the sound, but it is NOT a real S (tongue behind the teeth gives "sin"), and NOT a "t" (no stopping the air).',pairs:[['sin','thin'],['tin','thin'],['sank','thank'],['tree','three']],words:['think','three','birthday','math','healthy','month'],sent:'I think three thousand is enough for the month.'},
 {id:'th2',name:'TH /ð/',ex:'this',tip:'Same tongue position as "think", but turn on your voice so it buzzes. It is NOT a "d".',pairs:[['dare','there'],['day','they'],['den','then'],['dough','though']],words:['this','that','mother','weather','breathe','other'],sent:'This is the other brother, not that one.'},
 {id:'vw',name:'V vs W',ex:'vine / wine',tip:'V: top teeth touch your bottom lip and buzz. W: round your lips like "oo", with no teeth at all.',pairs:[['vest','west'],['vine','wine'],['veil','whale'],['verse','worse']],words:['very','well','video','window','vowel','wave'],sent:'We were very worried about the weather in Virginia.'},
 {id:'r',name:'American R',ex:'car, red',tip:'Pull your tongue back and bunch it up. The tip never touches the roof of your mouth, so no tap or roll. Say the R at the end of words like "car" and "teacher".',pairs:[['law','raw'],['light','right'],['pay','pair'],['caw','car']],words:['really','car','teacher','world','work','mirror'],sent:'The teacher worked really hard on the report.'},
@@ -127,7 +132,7 @@ const FALLBACK_MODELS=['gemini-3.8-flash','gemini-3.7-flash','gemini-2.5-flash']
 const $=s=>document.querySelector(s);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const store={get(k,d){try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true}catch(e){return false}}};
-const DEF={key:'',model:'gemini-3.8-flash',l1:'Tamil',voice:'',rate:0.9};
+const DEF={key:'',model:'gemini-3.8-flash',l1:'Tamil',voice:'',rate:0.9,vmode:'natural',gvoice:'Achird',ttsModel:'gemini-3.8-flash-tts'};
 let cfg=Object.assign({},DEF,store.get('ag.cfg',{}));
 let hist=store.get('ag.hist',[]);if(!Array.isArray(hist))hist=[];
 hist=hist.filter(h=>h&&typeof h.t==='number'&&typeof h.score==='number');
@@ -150,7 +155,7 @@ function loadVoices(){
 }
 if(hasTTS){loadVoices();try{speechSynthesis.addEventListener('voiceschanged',loadVoices)}catch(e){speechSynthesis.onvoiceschanged=loadVoices}}
 let utterRef=null;
-function speak(text,rate){
+function speakDevice(text,rate){
   return new Promise(res=>{
     if(!hasTTS){res(false);return}
     try{speechSynthesis.cancel()}catch(e){}
@@ -168,7 +173,113 @@ function speak(text,rate){
     setTimeout(()=>{try{speechSynthesis.speak(u)}catch(e){fin(false)}},60);
   });
 }
-function stopSpeak(){if(hasTTS){try{speechSynthesis.cancel()}catch(e){}}}
+const GVOICES=[['Achird','Friendly, male'],['Puck','Upbeat, male'],['Charon','Informative, male'],['Iapetus','Clear, male'],['Algieba','Smooth, male'],['Kore','Firm, female'],['Aoede','Breezy, female'],['Sulafat','Warm, female'],['Despina','Smooth, female'],['Zephyr','Bright, female']];
+const TTS_MODELS=['gemini-3.8-flash-tts','gemini-3.1-flash-tts-preview'];
+const player=new Audio();player.preload='auto';
+let playing=null,naturalDown=false;
+const memCache=new Map();
+let dbp=null;
+function idb(){
+  if(dbp)return dbp;
+  dbp=new Promise(res=>{try{const r=indexedDB.open('accent-gym',1);r.onupgradeneeded=()=>r.result.createObjectStore('tts');r.onsuccess=()=>res(r.result);r.onerror=()=>res(null)}catch(e){res(null)}});
+  return dbp;
+}
+async function cacheGet(k){
+  if(memCache.has(k))return memCache.get(k);
+  const db=await idb();if(!db)return null;
+  return new Promise(res=>{try{const q=db.transaction('tts').objectStore('tts').get(k);q.onsuccess=()=>{if(q.result)memCache.set(k,q.result);res(q.result||null)};q.onerror=()=>res(null)}catch(e){res(null)}});
+}
+async function cachePut(k,blob){
+  memCache.set(k,blob);
+  const db=await idb();if(!db)return;
+  try{db.transaction('tts','readwrite').objectStore('tts').put(blob,k)}catch(e){}
+}
+function b64ToBytes(b){const s=atob(b);const u=new Uint8Array(s.length);for(let i=0;i<s.length;i++)u[i]=s.charCodeAt(i);return u}
+function pcmToWav(pcm,sr){
+  const h=new DataView(new ArrayBuffer(44));const w=(o,t)=>{for(let i=0;i<t.length;i++)h.setUint8(o+i,t.charCodeAt(i))};
+  w(0,'RIFF');h.setUint32(4,36+pcm.length,true);w(8,'WAVE');w(12,'fmt ');h.setUint32(16,16,true);h.setUint16(20,1,true);h.setUint16(22,1,true);h.setUint32(24,sr,true);h.setUint32(28,sr*2,true);h.setUint16(32,2,true);h.setUint16(34,16,true);w(36,'data');h.setUint32(40,pcm.length,true);
+  return new Blob([h.buffer,pcm],{type:'audio/wav'});
+}
+function findAudio(j){
+  // Interactions API: steps[].content[] {type:'audio', data}; also accept generateContent inlineData and output_audio
+  let found=null;
+  (function walk(o){
+    if(!o||typeof o!=='object'||found&&found.last)return;
+    if(Array.isArray(o)){o.forEach(walk);return}
+    if(typeof o.data==='string'&&o.data.length>200&&(o.type==='audio'||/audio/.test(o.mime_type||o.mimeType||'')))found={data:o.data,mime:o.mime_type||o.mimeType||''};
+    for(const k in o)if(o[k]&&typeof o[k]==='object')walk(o[k]);
+  })(j);
+  return found;
+}
+async function fetchNatural(text,slow){
+  const voice=cfg.gvoice||DEF.gvoice;
+  const key='v1|'+voice+'|'+(slow?'s':'n')+'|'+text;
+  const hit=await cacheGet(key);if(hit)return hit;
+  const style=slow?'Natural native General American English, speaking slowly and clearly, every sound carefully pronounced':'Natural, relaxed native General American English, everyday conversational pace';
+  const models=[cfg.ttsModel||DEF.ttsModel].concat(TTS_MODELS).filter((m,i,a)=>m&&a.indexOf(m)===i);
+  let lastErr='';
+  for(const m of models){
+    const ctl=new AbortController();const t=setTimeout(()=>ctl.abort(),25000);
+    let r,j;
+    try{
+      r=await fetch('https://generativelanguage.googleapis.com/v1beta/interactions',{method:'POST',signal:ctl.signal,headers:{'Content-Type':'application/json','x-goog-api-key':cfg.key},
+        body:JSON.stringify({model:m,input:[{type:'user_input',content:[{type:'text',text:text,annotations:[{type:'speech_metadata',style:style}]}]}],response_format:{type:'audio'},generation_config:{speech_config:[{voice:voice}]}})});
+      j=await r.json().catch(()=>({}));
+    }catch(e){clearTimeout(t);throw new Error('net')}
+    clearTimeout(t);
+    if(r.ok){
+      const a=findAudio(j);if(!a)throw new Error('noaudio');
+      const bytes=b64ToBytes(a.data);
+      const isWav=bytes.length>12&&String.fromCharCode(bytes[0],bytes[1],bytes[2],bytes[3])==='RIFF';
+      const blob=isWav?new Blob([bytes],{type:'audio/wav'}):pcmToWav(bytes,24000);
+      if(m!==cfg.ttsModel){cfg.ttsModel=m;saveCfg()}
+      cachePut(key,blob);return blob;
+    }
+    lastErr=(j&&j.error&&j.error.message)||String(r.status);
+    if(r.status===404||/not found|not supported|unknown/i.test(lastErr))continue;
+    const e=new Error(lastErr);e.status=r.status;throw e;
+  }
+  throw new Error(lastErr||'tts');
+}
+function playBlob(blob){
+  return new Promise(res=>{
+    const url=URL.createObjectURL(blob);
+    let done=false;const fin=ok=>{if(done)return;done=true;clearTimeout(tm);player.onended=player.onerror=null;playing=null;URL.revokeObjectURL(url);res(ok)};
+    playing=fin;
+    player.onended=()=>fin(true);player.onerror=()=>fin(false);
+    player.src=url;
+    const tm=setTimeout(()=>fin(true),30000);
+    player.play().catch(()=>fin(false));
+  });
+}
+let speakSeq=0;
+async function speak(text,rate){
+  const my=++speakSeq;
+  const slow=rate!=null&&rate<(cfg.rate||1)*0.85;
+  if(cfg.vmode!=='device'&&cfg.key&&!naturalDown){
+    const st=document.getElementById('status');const prev=st?st.textContent:'';
+    let shown=false;const lt=setTimeout(()=>{if(st&&my===speakSeq){st.textContent='Loading voice…';shown=true}},350);
+    try{
+      const blob=await fetchNatural(text,slow);
+      clearTimeout(lt);if(shown&&st&&st.textContent==='Loading voice…')st.textContent=prev;
+      if(my!==speakSeq)return false;
+      stopSpeak(true);
+      const ok=await playBlob(blob);
+      if(ok||my!==speakSeq)return ok;
+    }catch(e){
+      clearTimeout(lt);if(shown&&st&&st.textContent==='Loading voice…')st.textContent=prev;
+      if(my!==speakSeq)return false;
+      if(e.status===429||e.status===400||e.status===403||e.message==='net')naturalDown=true; // stop retrying this session, use phone voice
+    }
+  }
+  if(my!==speakSeq)return false;
+  return speakDevice(text,rate);
+}
+function stopSpeak(keepSeq){
+  if(!keepSeq)speakSeq++;
+  if(playing){const f=playing;playing=null;try{player.pause()}catch(e){}f(false)}
+  if(hasTTS){try{speechSynthesis.cancel()}catch(e){}}
+}
 
 /* ---------- Recording ---------- */
 let rec=null,recTimer=null,recStart=0,discard=false,lastUrl=null;
@@ -452,16 +563,30 @@ function openSettings(){
   $('#k').value=cfg.key||'';$('#m').value=cfg.model||DEF.model;$('#l1').value=cfg.l1||'';
   $('#r').value=cfg.rate||DEF.rate;$('#rv').textContent=(+$('#r').value).toFixed(2)+'×';
   $('#keymsg').textContent='';$('#wipe').textContent='Reset progress';wipeArm=false;
+  $('#gv').innerHTML=GVOICES.map(v=>'<option value="'+v[0]+'">'+v[0]+' ('+v[1]+')</option>').join('');
+  $('#gv').value=cfg.gvoice||DEF.gvoice;$('#vm').value=cfg.vmode||DEF.vmode;syncVm();
   fillVoices();$('#settings').classList.add('open');
 }
 function closeSettings(){$('#settings').classList.remove('open')}
+function syncVm(){const nat=$('#vm').value!=='device';$('#gvbox').classList.toggle('hidden',!nat);$('#dvbox').classList.toggle('hidden',nat)}
+$('#vm').onchange=syncVm;
+$('#gvtest').onclick=async()=>{
+  const old={key:cfg.key,gvoice:cfg.gvoice,vmode:cfg.vmode};
+  cfg.key=$('#k').value.trim();cfg.gvoice=$('#gv').value;cfg.vmode='natural';naturalDown=false;
+  const msg=$('#keymsg');
+  if(!cfg.key){msg.textContent='Paste your key first.';Object.assign(cfg,old);return}
+  $('#gvtest').disabled=true;$('#gvtest').textContent='Loading…';
+  try{const blob=await fetchNatural("Hi! I think this is the best way to practice your American accent.",false);$('#gvtest').textContent='▶ Preview voice';await playBlob(blob)}
+  catch(e){msg.textContent='❌ Natural voice failed: '+(e.status===429?"Gemini's free limit reached, try later":e.message==='net'?'no internet':e.message)}
+  finally{$('#gvtest').disabled=false;$('#gvtest').textContent='▶ Preview voice';Object.assign(cfg,old)}
+};
 $('#gear').onclick=openSettings;
 $('#close').onclick=closeSettings;
 $('#settings').addEventListener('click',e=>{if(e.target.id==='settings')closeSettings()});
 $('#r').oninput=()=>{$('#rv').textContent=(+$('#r').value).toFixed(2)+'×'};
 $('#save').onclick=()=>{
   cfg.key=$('#k').value.trim();cfg.model=$('#m').value.trim()||DEF.model;cfg.l1=$('#l1').value.trim();
-  cfg.voice=$('#v').value||'';const r=parseFloat($('#r').value);cfg.rate=isFinite(r)?r:DEF.rate;
+  cfg.voice=$('#v').value||'';cfg.vmode=$('#vm').value||DEF.vmode;cfg.gvoice=$('#gv').value||DEF.gvoice;naturalDown=false;const r=parseFloat($('#r').value);cfg.rate=isFinite(r)?r:DEF.rate;
   saveCfg();closeSettings();render();
 };
 $('#testkey').onclick=async()=>{
@@ -483,7 +608,7 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden){if(state==
 
 render();
 if('serviceWorker' in navigator&&location.protocol==='https:'){window.addEventListener('load',()=>{navigator.serviceWorker.register('sw.js').catch(()=>{})})}
-window.__ag={get state(){return state},get hist(){return hist},get cfg(){return cfg}};
+window.__ag={get speakSeq(){return speakSeq},get naturalDown(){return naturalDown},get state(){return state},get hist(){return hist},get cfg(){return cfg}};
 })();
 </script>
 </body>
